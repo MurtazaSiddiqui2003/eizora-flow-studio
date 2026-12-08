@@ -11,9 +11,9 @@ The first working editor foundation is in place:
 - Dark Eizora workspace with node library, canvas, inspector, and live output panel.
 - Five node types: Manual Trigger, Text Input, Transform, Condition, and Output.
 - Add, move, connect, edit, and delete nodes.
-- Browser-side text workflow execution.
-- Transform operations: uppercase, lowercase, trim, and replace.
-- Condition rules: contains, equals, and not-empty.
+- Browser-side text workflow execution with graph validation before a run.
+- Transform operations: uppercase, lowercase, trim, reverse, replace, append, and prepend.
+- Condition rules: contains, equals, and not-empty (a failed condition stops the linear workflow).
 - Local autosave and recent run history.
 - Export workflow structure as JSON.
 
@@ -40,9 +40,13 @@ npm run build
 - Clear execution states, run history, and actionable errors.
 - Extensible node system for future integrations with other Eizora studios.
 
+## Current execution model
+
+The first execution engine intentionally supports a validated, single-path workflow: one trigger, one incoming connection per step, one outgoing connection per step, and one final output. Before execution it checks for disconnected nodes, cycles, invalid trigger wiring, missing next steps, and unsupported branching. This keeps early runs predictable while the branching engine is developed.
+
 ## Roadmap
 
-1. Strengthen the graph execution engine, including branching and validation.
+1. Add true condition branches with separate true/false output paths.
 2. Improve canvas interactions: reliable drag positioning, edge editing, zoom, and fit-to-view.
 3. Add reusable workflow templates and import/export.
 4. Add richer data types and utility nodes.
