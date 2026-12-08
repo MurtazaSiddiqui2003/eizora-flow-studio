@@ -39,8 +39,60 @@ export default function App(){
  const update=(id:string,patch:Partial<NodeData>)=>setNodes(ns=>ns.map(n=>n.id===id?{...n,...patch}:n));
  const add=(kind:Kind)=>{const labels:Record<Kind,string>={trigger:'Manual Trigger',input:'Text Input',transform:'Transform',condition:'Condition',output:'Output'};const n:NodeData={id:uid(),kind,title:labels[kind],x:100+(nodes.length%3)*90,y:90+(nodes.length%4)*95,value:kind==='transform'?'uppercase':kind==='condition'?'contains: hello':kind==='output'?'Done':kind==='trigger'?'Start workflow':'Enter a value'};setNodes(ns=>[...ns,n]);setSelected(n.id);setTab('inspector')};
  const remove=(id:string)=>{setNodes(ns=>ns.filter(n=>n.id!==id));setEdges(es=>es.filter(e=>e.from!==id&&e.to!==id));setSelected(null)};
- const ordered=useMemo(()=>{const out:NodeData[]=[];const seen=new Set<string>();let current=nodes.find(n=>n.kind==='trigger');while(current&&!seen.has(current.id)){out.push(current);seen.add(current.id);const edge=edges.find(e=>e.from===current!.id);current=edge?nodes.find(n=>n.id===edge.to):undefined}return out},[nodes,edges]);
- const run=()=>{let value='';let message='Workflow completed successfully.';let failed=false;try{if(!ordered.length)throw Error('Add a trigger node to begin.');for(const n of ordered){if(n.kind==='input')value=n.value;else if(n.kind==='transform'){if(n.value==='uppercase')value=value.toUpperCase();else if(n.value==='lowercase')value=value.toLowerCase();else if(n.value==='trim')value=value.trim();else if(n.value.startsWith('replace:')){const pair=n.value.slice(8).split('|');value=value.replaceAll(pair[0]||'',pair[1]||'')}else value=n.value+' '+value}else if(n.kind==='condition'){const parts=n.value.split(':');const op=parts.shift();const expected=parts.join(':').trim();const ok=op==='contains'?value.includes(expected):op==='equals'?value===expected:op==='not-empty'?!!value:false;if(!ok){message='Condition did not pass. Execution stopped.';break}}else if(n.kind==='output')setResult(value||n.value)}}catch(e){failed=true;message=e instanceof Error?e.message:'Workflow failed'}if(!failed)setResult(value||'Workflow completed.');setRuns(rs=>[{id:uid(),at:new Date().toLocaleString(),status:failed?'failed':'success',steps:ordered.length,message},...rs].slice(0,30));setToast(failed?'Workflow failed':'Workflow ran successfully')};
+ const executionPlan=useMemo(()=>{
+  const triggers=nodes.filter(n=>n.kind==='trigger');
+  if(triggers.length!==1)return {ordered:[] as NodeData[],error:triggers.length===0?'Add one trigger node to begin.':'A workflow must have exactly one trigger node.'};
+  const incoming=new Map(nodes.map(n=>[n.id,edges.filter(e=>e.to===n.id)]));
+  const outgoing=new Map(nodes.map(n=>[n.id,edges.filter(e=>e.from===n.id)]));
+  if((incoming.get(triggers[0].id)||[]).length>0)return {ordered:[] as NodeData[],error:'The trigger cannot have an incoming connection.'};
+  for(const node of nodes){
+   const ins=incoming.get(node.id)||[];
+   const outs=outgoing.get(node.id)||[];
+   if(node.kind!=='trigger'&&ins.length!==1)return {ordered:[] as NodeData[],error:ins.length===0?node.title+' is disconnected. Connect it to the workflow.':node.title+' has multiple incoming connections. This version expects one input per step.'};
+   if(outs.length>1)return {ordered:[] as NodeData[],error:node.title+' has multiple outgoing connections. Branching is coming in a later engine milestone.'};
+   if(node.kind==='output'&&outs.length>0)return {ordered:[] as NodeData[],error:'Output nodes must be the final step.'};
+   if(node.kind!=='output'&&outs.length===0)return {ordered:[] as NodeData[],error:node.title+' has no next step. Connect it to another node.'};
+  }
+  const ordered:NodeData[]=[];
+  const visited=new Set<string>();
+  let current:NodeData|undefined=triggers[0];
+  while(current){
+   if(visited.has(current.id))return {ordered:[] as NodeData[],error:'A connection loop was detected. Remove the cycle before running.'};
+   visited.add(current.id);ordered.push(current);
+   const next=(outgoing.get(current.id)||[])[0];
+   current=next?nodes.find(n=>n.id===next.to):undefined;
+  }
+  if(visited.size!==nodes.length)return {ordered:[] as NodeData[],error:'Some nodes are outside the trigger path. Connect every node into one workflow.'};
+  if(ordered[ordered.length-1]?.kind!=='output')return {ordered:[] as NodeData[],error:'Finish the workflow with an Output node.'};
+  return {ordered,error:null as string|null};
+ },[nodes,edges]);
+ const ordered=executionPlan.ordered;
+ const run=()=>{
+  let value='';let message='Workflow completed successfully.';let failed=false;
+  try{
+   if(executionPlan.error)throw Error(executionPlan.error);
+   for(const n of ordered){
+    if(n.kind==='input')value=n.value;
+    else if(n.kind==='transform'){
+     if(n.value==='uppercase')value=value.toUpperCase();
+     else if(n.value==='lowercase')value=value.toLowerCase();
+     else if(n.value==='trim')value=value.trim();
+     else if(n.value==='reverse')value=value.split('').reverse().join('');
+     else if(n.value.startsWith('replace:')){const pair=n.value.slice(8).split('|');value=value.replaceAll(pair[0]||'',pair[1]||'')}
+     else if(n.value.startsWith('append:'))value=value+n.value.slice(7);
+     else if(n.value.startsWith('prepend:'))value=n.value.slice(8)+value;
+     else throw Error('Unknown transform operation: '+n.value);
+    }else if(n.kind==='condition'){
+     const parts=n.value.split(':');const op=parts.shift();const expected=parts.join(':').trim();
+     const ok=op==='contains'?value.includes(expected):op==='equals'?value===expected:op==='not-empty'?!!value:false;
+     if(!ok){message='Condition did not pass. Execution stopped at '+n.title+'.';break}
+    }else if(n.kind==='output')setResult(value||n.value);
+   }
+   if(!failed)setResult(value||'Workflow completed.');
+  }catch(e){failed=true;message=e instanceof Error?e.message:'Workflow failed';setResult('Execution failed: '+message)}
+  setRuns(rs=>[{id:uid(),at:new Date().toLocaleString(),status:failed?'failed':'success',steps:failed?0:ordered.length,message},...rs].slice(0,30));
+  setToast(failed?'Workflow failed':'Workflow ran successfully');
+ };
  const connect=(target:string)=>{if(!connecting)return;if(connecting!==target&&!edges.some(e=>e.from===connecting&&e.to===target))setEdges(es=>[...es,{id:uid(),from:connecting,to:target}]);setConnecting(null)};
  const startDrag=(e:React.PointerEvent,n:NodeData)=>{if((e.target as HTMLElement).closest('button'))return;const r=(e.currentTarget.parentElement?.parentElement as HTMLElement).getBoundingClientRect();setDrag({id:n.id,dx:e.clientX-r.left-n.x*zoom,dy:e.clientY-r.top-n.y*zoom});setSelected(n.id)};
  const moveDrag=(e:React.PointerEvent)=>{if(!drag)return;const r=(e.currentTarget as HTMLElement).getBoundingClientRect();update(drag.id,{x:Math.max(0,(e.clientX-r.left-drag.dx)/zoom),y:Math.max(0,(e.clientY-r.top-drag.dy)/zoom)})};
